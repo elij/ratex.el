@@ -96,7 +96,20 @@
                 (let ((fragments (ratex-fragments-in-buffer)))
                   (expect (length fragments) :to-be 2)
                   (expect (alist-get 'content (nth 0 fragments)) :to-equal "x+1")
-                  (expect (alist-get 'content (nth 1 fragments)) :to-equal "y+2")))))
+                  (expect (alist-get 'content (nth 1 fragments)) :to-equal "y+2"))))
+
+          (it "should ignore dollar signs inside quoted strings when matching delimiters"
+              (with-temp-buffer
+                (latex-mode)
+                (insert "set $HOME and pass \"--dir=$HOME/config\"")
+                (let ((fragments (ratex-fragments-in-buffer)))
+                  (expect (length fragments) :to-be 0)))
+              (with-temp-buffer
+                (latex-mode)
+                (insert "echo \"$HOME\" and inline $x+1$")
+                (let ((fragments (ratex-fragments-in-buffer)))
+                  (expect (length fragments) :to-be 1)
+                  (expect (alist-get 'content (car fragments)) :to-equal "x+1")))))
 
 (describe "ratex"
           (it "should auto-enable the minor mode only in supported major modes"
