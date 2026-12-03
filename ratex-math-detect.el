@@ -28,7 +28,8 @@
 
 (defun ratex--scan-until (beg open-len close-re &optional nested-re para-bound)
   "Scan from after BEG until CLOSE-RE using OPEN-LEN, NESTED-RE, PARA-BOUND."
-  (let (found)
+  (let ((paren-depth 0)
+        found)
     (while (and (not (eobp)) (not found))
       (cond
        ((looking-at close-re)
@@ -45,7 +46,16 @@
         (forward-char (min 2 (- (point-max) (point)))))
        ((eq (char-after) ?\")
         (or (ratex--scan-string) (forward-char 1)))
-       ((zerop (skip-chars-forward "^$\\\\\"\n"))
+       ((eq (char-after) ?\()
+        (setq paren-depth (1+ paren-depth))
+        (forward-char 1))
+       ((eq (char-after) ?\))
+        (if (> paren-depth 0)
+            (progn
+              (setq paren-depth (1- paren-depth))
+              (forward-char 1))
+          (goto-char (point-max))))
+       ((zerop (skip-chars-forward "^$\\\\\"()\n"))
         (forward-char 1))))
     (or found (progn (goto-char beg) nil))))
 

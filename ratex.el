@@ -1,7 +1,7 @@
 ;;; ratex.el --- Inline LaTeX previews via RaTeX -*- lexical-binding: t; -*-
 
 ;; Author: ratex.el contributors
-;; Version: 0.1.8
+;; Version: 0.1.9
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: tex, math, tools
 

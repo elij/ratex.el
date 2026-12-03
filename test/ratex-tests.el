@@ -109,6 +109,19 @@
                 (insert "echo \"$HOME\" and inline $x+1$")
                 (let ((fragments (ratex-fragments-in-buffer)))
                   (expect (length fragments) :to-be 1)
+                  (expect (alist-get 'content (car fragments)) :to-equal "x+1"))))
+
+          (it "should ignore dollar signs inside parenthesis blocks when matching delimiters"
+              (with-temp-buffer
+                (latex-mode)
+                (insert "($ test) ($test)")
+                (let ((fragments (ratex-fragments-in-buffer)))
+                  (expect (length fragments) :to-be 0)))
+              (with-temp-buffer
+                (latex-mode)
+                (insert "($ test) ($test) and inline $x+1$")
+                (let ((fragments (ratex-fragments-in-buffer)))
+                  (expect (length fragments) :to-be 1)
                   (expect (alist-get 'content (car fragments)) :to-equal "x+1")))))
 
 (describe "ratex"
