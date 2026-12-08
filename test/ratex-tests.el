@@ -122,7 +122,119 @@
                 (insert "($ test) ($test) and inline $x+1$")
                 (let ((fragments (ratex-fragments-in-buffer)))
                   (expect (length fragments) :to-be 1)
-                  (expect (alist-get 'content (car fragments)) :to-equal "x+1")))))
+                  (expect (alist-get 'content (car fragments)) :to-equal "x+1"))))
+          (it "should ignore math delimiters enveloped across symmetric quoted blocks (double, single, backticks, fences)"
+              (dolist (text '("\"$\" \"$\""
+                              "\"$foo\" \"$bar\""
+                              "\"line1\n$a\" \"$b\""
+                              "\"$$\" \"$$\""
+                              "\"\\(\" \"\\)\""
+                              "'$' '$'"
+                              "'$HOME' '$USER'"
+                              "'don't $a' '$b'"
+                              "'$$' '$$'"
+                              "'\\(' '\\)'"
+                              "`$` `$`"
+                              "`$a` and `$b`"
+                              "``$a`` and ``$b``"
+                              "```\n$a\n```\n```\n$b\n```"
+                              "`$$` `$$`"
+                              "`\\(` `\\)`"
+                              "set $a and '$b'"
+                              "set $a and `$b`"))
+                (with-temp-buffer
+                  (latex-mode)
+                  (insert text)
+                  (expect (ratex-fragments-in-buffer) :to-equal nil))))
+
+          (it "should preserve valid math alongside apostrophes, prime notation, and unclosed quotes"
+              (with-temp-buffer
+                (latex-mode)
+                (insert "it's $x+1$ and that's $y+2$")
+                (expect (mapcar (lambda (f) (alist-get 'content f))
+                                (ratex-fragments-in-buffer))
+                        :to-equal '("x+1" "y+2")))
+              (with-temp-buffer
+                (latex-mode)
+                (insert "$f'(x) + g'(x)$ and $h'(t)$")
+                (expect (mapcar (lambda (f) (alist-get 'content f))
+                                (ratex-fragments-in-buffer))
+                        :to-equal '("f'(x) + g'(x)" "h'(t)")))
+              (with-temp-buffer
+                (latex-mode)
+                (insert "'unclosed and $x+1$")
+                (expect (mapcar (lambda (f) (alist-get 'content f))
+                                (ratex-fragments-in-buffer))
+                        :to-equal '("x+1")))
+              (with-temp-buffer
+                (latex-mode)
+                (insert "``` unclosed and $x+1$")
+                (expect (mapcar (lambda (f) (alist-get 'content f))
+                                (ratex-fragments-in-buffer))
+                        :to-equal '("x+1"))))
+
+          (it "should ignore math delimiters enveloped across paired blocks (parens, brackets, braces, curly quotes, guillemets)"
+              (dolist (text '("($) ($)"
+                              "($)($)"
+                              "[$] [$]"
+                              "{$} {$}"
+                              "\u201c$\u201d \u201c$\u201d"
+                              "\u2018$\u2019 \u2018$\u2019"
+                              "\u00ab$\u00bb \u00ab$\u00bb"
+                              "((($a))) ((($b)))"
+                              "([{$a}]) ([{$b}])"
+                              "($$) ($$)"
+                              "[$$] [$$]"
+                              "{$$} {$$}"
+                              "(\\() (\\))"
+                              "[\\(] [\\)]"
+                              "{\\(} {\\)}"
+                              "set $a and ($b)"
+                              "set $a and [$b]"
+                              "set $a and {$b}"
+                              "foo \\( bar (\\))"))
+                (with-temp-buffer
+                  (latex-mode)
+                  (insert text)
+                  (expect (ratex-fragments-in-buffer) :to-equal nil))))
+
+          (it "should still detect valid math fully contained inside paired blocks and after unmatched delimiters"
+              (with-temp-buffer
+                (latex-mode)
+                (insert "($x + 1$) [$y + 2$] {$z + 3$} \u201c$w + 4$\u201d ([{$v$}]) (\\(u\\))")
+                (expect (mapcar (lambda (f) (alist-get 'content f))
+                                (ratex-fragments-in-buffer))
+                        :to-equal '("x + 1" "y + 2" "z + 3" "w + 4" "v" "u")))
+              (with-temp-buffer
+                (latex-mode)
+                (insert "set $a and ($b) and $c$")
+                (expect (mapcar (lambda (f) (alist-get 'content f))
+                                (ratex-fragments-in-buffer))
+                        :to-equal '("c"))))
+
+          (it "should handle half-open intervals, inequalities, left/right delimiters, and comma-separated values"
+              (with-temp-buffer
+                (latex-mode)
+                (insert "$[0, 1)$ and $(0, 1]$ and ($[0, 1)$) and $\\left( a, b \\right.$")
+                (expect (mapcar (lambda (f) (alist-get 'content f))
+                                (ratex-fragments-in-buffer))
+                        :to-equal '("[0, 1)" "(0, 1]" "[0, 1)" "\\left( a, b \\right.")))
+              (with-temp-buffer
+                (latex-mode)
+                (insert "$a < b$ and $c > d$ and $\\frac{1}{2}$")
+                (expect (mapcar (lambda (f) (alist-get 'content f))
+                                (ratex-fragments-in-buffer))
+                        :to-equal '("a < b" "c > d" "\\frac{1}{2}")))
+              (with-temp-buffer
+                (latex-mode)
+                (insert "costs $5, $10, and $20; echo $a, $b; ($a, $b)")
+                (expect (ratex-fragments-in-buffer) :to-equal nil))
+              (with-temp-buffer
+                (latex-mode)
+                (insert "let $x$, $y$, and $a = 1, b = 2$ and ($p$, $q$) and $\\sin^2(x)$$\\csc(x)$")
+                (expect (mapcar (lambda (f) (alist-get 'content f))
+                                (ratex-fragments-in-buffer))
+                        :to-equal '("x" "y" "a = 1, b = 2" "p" "q" "\\sin^2(x)" "\\csc(x)")))))
 
 (describe "ratex"
           (it "should auto-enable the minor mode only in supported major modes"
