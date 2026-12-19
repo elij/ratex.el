@@ -1,10 +1,12 @@
-.PHONY: all compile checkdoc package-lint lint format fmt clean
+.PHONY: all test compile checkdoc package-lint lint format fmt clean
 
 EMACS ?= emacs
 
 # Find source files while ignoring hidden files, tests, package descriptors, and generated autoloads
 EL_FILES := $(shell find . -maxdepth 2 -name "*.el" \
 	! -name "*test.el" \
+	! -name "*-tests.el" \
+	! -path "./test/*" \
 	! -name ".*" \
 	! -name "*-pkg.el" \
 	! -name "*-autoloads.el")
@@ -18,9 +20,27 @@ define SETUP_DEPS
   (dolist (pkg '(gptel macher package-lint)) \
     (unless (package-installed-p pkg) \
       (unless package-archive-contents (package-refresh-contents)) \
-      (package-install pkg))))
+      (package-install pkg))) \
+  (setq load-path (cons default-directory \
+                        (delete (directory-file-name default-directory) \
+                                (delete default-directory load-path)))))
 endef
 export SETUP_DEPS
+
+# Elisp snippet to initialise package.el for tests, ensuring repo shadows ELPA
+define SETUP_TEST_DEPS
+(progn \
+  (require 'package) \
+  (add-to-list 'package-archives '("melpa" . "https://melpa.org/packages/")) \
+  (package-initialize) \
+  (unless (package-installed-p 'buttercup) \
+    (unless package-archive-contents (package-refresh-contents)) \
+    (package-install 'buttercup)) \
+  (setq load-path (cons default-directory \
+                        (delete (directory-file-name default-directory) \
+                                (delete default-directory load-path)))))
+endef
+export SETUP_TEST_DEPS
 
 # Elisp snippet to auto-format files
 define FORMAT_ELISP
@@ -94,10 +114,16 @@ format:
 
 fmt: format
 
+test:
+	@echo "==> Running Buttercup test suite..."
+	$(EMACS) -Q --batch \
+		--eval "$$SETUP_TEST_DEPS" \
+		-l buttercup \
+		-f buttercup-run-discover test
+
 compile:
 	@echo "==> Resolving dependencies and byte-compiling source files..."
 	$(EMACS) -Q --batch \
-		-L . \
 		--eval "$$SETUP_DEPS" \
 		--eval "(setq byte-compile-error-on-warn t)" \
 		-f batch-byte-compile $(EL_FILES)
@@ -105,7 +131,6 @@ compile:
 checkdoc:
 	@echo "==> Running checkdoc..."
 	$(EMACS) -Q --batch \
-		-L . \
 		--eval "$$SETUP_DEPS" \
 		--eval "$$CHECKDOC_ELISP" \
 		$(EL_FILES)
@@ -113,7 +138,6 @@ checkdoc:
 package-lint:
 	@echo "==> Running package-lint..."
 	$(EMACS) -Q --batch \
-		-L . \
 		--eval "$$SETUP_DEPS" \
 		--eval "$$PACKAGE_LINT_ELISP" \
 		$(EL_FILES)

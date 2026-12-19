@@ -669,6 +669,498 @@
                 (expect (member "--color" passed-cmd) :not :to-be nil)
                 (expect (cadr (member "--color" passed-cmd)) :to-equal "#123456"))))
 
+(defun ratex-test--activate-mode (mode)
+  "Activate MODE in the current buffer, falling back if not installed."
+  (when (and (eq mode 'markdown-mode)
+             (not (fboundp 'markdown-mode)))
+    (require 'markdown-mode nil t))
+  (let ((inhibit-message t))
+    (if (fboundp mode)
+        (funcall mode)
+      (setq major-mode mode))))
+
+(defun ratex-test--contents (text &optional mode)
+  "Return math fragment content strings detected for TEXT in MODE."
+  (with-temp-buffer
+    (ratex-test--activate-mode (or mode 'latex-mode))
+    (insert text)
+    (mapcar (lambda (f) (alist-get 'content f))
+            (ratex-fragments-in-buffer))))
+
+(describe "ratex-math-detect Group 1: single and double dollar boundaries"
+          (it "should reject trailing/spaced currency, word-attached openers, and regex anchors"
+              (dolist (text '("costs 5$ and 10$"
+                              "5$, 10$"
+                              "costs $ 5 and $ 10"
+                              "end $ and end $"
+                              "foo$bar$"
+                              "/^foo$/ and /^bar$/"))
+                (expect (ratex-test--contents text) :to-equal nil)))
+
+          (it "should reject POSIX shell variables and command substitution while keeping braced/paren LaTeX"
+              (dolist (text '("${HOME}/${USER}"
+                              "${a}${b}"
+                              "$HOME/${USER}"
+                              "$HOME/$USER"
+                              "${HOME:-default}/${USER:-root}"
+                              "${arr[0]}/${arr[1]}"
+                              "$(cmd1)/$(cmd2)"))
+                (expect (ratex-test--contents text) :to-equal nil))
+              (expect (ratex-test--contents "${a}^{2}$") :to-equal '("{a}^{2}"))
+              (expect (ratex-test--contents "$(x+1)$") :to-equal '("(x+1)")))
+
+          (it "should allow CJK text, Markdown underscore emphasis, and English suffixes around single dollars"
+              (expect (ratex-test--contents "设$x=1$则$y=2$") :to-equal '("x=1" "y=2"))
+              (expect (ratex-test--contents "日本語$x^2$テスト") :to-equal '("x^2"))
+              (expect (ratex-test--contents "设$x=1$，则$y=2$。") :to-equal '("x=1" "y=2"))
+              (expect (ratex-test--contents "_$x$_") :to-equal '("x"))
+              (expect (ratex-test--contents "the $n$th term") :to-equal '("n"))
+              (expect (ratex-test--contents "all $x$s") :to-equal '("x")))
+
+          (it "should enforce Pandoc inner whitespace rules on single dollars while allowing multiline expressions"
+              (dolist (text '("$\nx\n$"
+                              "$x\n$"
+                              "$x $"
+                              "$ x $"))
+                (expect (ratex-test--contents text) :to-equal nil))
+              (expect (ratex-test--contents "$x +\ny$") :to-equal '("x +\ny")))
+
+          (it "should reject empty and whitespace-only math fragments across all delimiters"
+              (dolist (text '("$ $"
+                              "$\t$"
+                              "$$$$"
+                              "$$ $$"
+                              "$$\n$$"
+                              "\\(\\)"
+                              "\\[\\]"))
+                (expect (ratex-test--contents text) :to-equal nil)))
+
+          (it "should handle dollar runs, unclosed spaced dollars before $$, and adjacent mixes"
+              (dolist (text '("$$$x$$$"
+                              "$$$$x$$$$"
+                              "$$$x$"
+                              "\\$$x$$"))
+                (expect (ratex-test--contents text) :to-equal nil))
+              (expect (ratex-test--contents "foo $ a $$b$$") :to-equal '("b"))
+              (expect (ratex-test--contents "foo $ 5\n$$b$$") :to-equal '("b"))
+              (expect (ratex-test--contents "$a$$b$") :to-equal '("a" "b"))
+              (expect (ratex-test--contents "$$a$$$$b$$") :to-equal '("a" "b"))
+              (expect (ratex-test--contents "$$a$$$b$") :to-equal '("a" "b"))
+              (expect (ratex-test--contents "$a$$$b$$") :to-equal '("a" "b"))))
+
+(describe "ratex-math-detect Group 2: brackets, angle brackets, Unicode, intervals, and text boxes"
+          (it "should block crossing angle brackets, HTML tags, and autolinks without breaking prose inequalities"
+              (dolist (text '("<$><$>"
+                              "<$> <$>"
+                              "<$$><$$>"
+                              "<\\(><\\)>"
+                              "<\\[><\\]>"
+                              "<\\begin{align}><\\end{align}>"
+                              "<span>$</span><span>$</span>"
+                              "<https://ex.com/a$> <https://ex.com/b$>"))
+                (expect (ratex-test--contents text) :to-equal nil))
+              (expect (ratex-test--contents "<span>$x+1$</span>") :to-equal '("x+1"))
+              (expect (ratex-test--contents "<span>$x > 0$</span>") :to-equal '("x > 0"))
+              (expect (ratex-test--contents "For p <0.05, $z > 1.96$") :to-equal '("z > 1.96"))
+              (expect (ratex-test--contents "When x <y then $z > 0$") :to-equal '("z > 0"))
+              (expect (ratex-test--contents "values <0 give $x > 0$") :to-equal '("x > 0"))
+              (expect (ratex-test--contents "Unclosed <foo and $x > 0$") :to-equal '("x > 0"))
+              (expect (ratex-test--contents "if x < y then $z > 0$") :to-equal '("z > 0"))
+              (expect (ratex-test--contents "a <- $z > 0$") :to-equal '("z > 0"))
+              (expect (ratex-test--contents "x < y and $z$ > w") :to-equal '("z")))
+
+          (it "should block crossing Unicode, CJK, German, and reversed guillemet paired delimiters"
+              (dolist (text '("\uff08$\uff09\uff08$\uff09"
+                              "\u3010$\u3011\u3010$\u3011"
+                              "\u300c$\u300d\u300c$\u300d"
+                              "\u27e8$\u27e9\u27e8$\u27e9"
+                              "\u201e$\u201c\u201e$\u201c"
+                              "\u00bb$\u00ab\u00bb$\u00ab"))
+                (expect (ratex-test--contents text) :to-equal nil))
+              (expect (ratex-test--contents "\u201e$x+1$\u201c") :to-equal '("x+1")))
+
+          (it "should reject all interleaved bracket permutations across all five math block types"
+              (let ((pairs '((?\( . ?\)) (?\[ . ?\]) (?\{ . ?\})))
+                    (delims '(("$" . "$") ("$$" . "$$") ("\\(" . "\\)") ("\\[" . "\\]")
+                              ("\\begin{align}" . "\\end{align}"))))
+                (dolist (p1 pairs)
+                  (dolist (p2 pairs)
+                    (unless (equal p1 p2)
+                      (dolist (d delims)
+                        (let ((s (format "%c%s%c%c%s%c"
+                                         (car p1) (car d) (cdr p2) (car p2) (cdr d) (cdr p1))))
+                          (expect (ratex-test--contents s) :to-equal nil)))))))
+              (expect (ratex-test--contents "($[1, 2) foo$]") :to-equal nil))
+
+          (it "should prevent cross-match escapes, shallow lookahead bypasses, deep-pop truncation, and blank-line escapes"
+              (dolist (text '("($[)$]"
+                              "($[) x$"
+                              "($$[) $$"
+                              "(\\([) \\)"
+                              "[$$(] $$"
+                              "foo $a ({$ b)"
+                              "foo $$a ({$$ b)"
+                              "foo \\(a ({ \\) b)"
+                              "$a ({b)$}"
+                              "$$a ({b)$$}"
+                              "({) $$a} $$"
+                              "{\nintro\n\n$$\n}\nand $$"
+                              "(\nintro\n\n\\(a) b\\)"
+                              "{\nintro\n\n$a} b$"
+                              "foo \\[ a (\n\\]\n\n)"))
+                (expect (ratex-test--contents text) :to-equal nil)))
+
+          (it "should support Bourbaki half-open intervals and Round-2 parens-wrapped intervals followed by brackets"
+              (expect (ratex-test--contents "$]0, 1[$ and $]2, 3[$") :to-equal '("]0, 1[" "]2, 3["))
+              (expect (ratex-test--contents "$$]0, 1[$$ and $$]2, 3[$$") :to-equal '("]0, 1[" "]2, 3["))
+              (expect (ratex-test--contents "$[0, 1[$ and $]2, 3]$") :to-equal '("[0, 1[" "]2, 3]"))
+              (expect (ratex-test--contents "$[0, 1[$ and $(0, 1]$") :to-equal '("[0, 1[" "(0, 1]"))
+              (expect (ratex-test--contents "$$[0, 1[$$\n\nAnd $$]2, 3]$$") :to-equal '("[0, 1[" "]2, 3]"))
+              (expect (ratex-test--contents "\\([0, 1[\\) and \\(]2, 3]\\)") :to-equal '("[0, 1[" "]2, 3]"))
+              (expect (ratex-test--contents "Interval $[0, 1[$ and text \"]\"") :to-equal '("[0, 1["))
+              (expect (ratex-test--contents "Interval $[0, 1[$ and text ']'") :to-equal '("[0, 1["))
+              (expect (ratex-test--contents "$[a, [b]]$") :to-equal '("[a, [b]]"))
+              (expect (ratex-test--contents "$[a, [b$]") :to-equal nil)
+              (expect (ratex-test--contents "($[0, 1)$) and $(0, 1]$") :to-equal '("[0, 1)" "(0, 1]"))
+              (expect (ratex-test--contents "($[0, 1)$) and `]`") :to-equal '("[0, 1)")))
+
+          (it "should treat sized delimiters (\\big*, \\middle, multiline \\left) as atomic inside parens"
+              (expect (ratex-test--contents "($\\big( x$)") :to-equal '("\\big( x"))
+              (expect (ratex-test--contents "($\\big. x \\big)$)") :to-equal '("\\big. x \\big)"))
+              (expect (ratex-test--contents "($\\bigl( a \\bigr.$)") :to-equal '("\\bigl( a \\bigr."))
+              (expect (ratex-test--contents "($\\left( a \\middle) b \\right]$)")
+                      :to-equal '("\\left( a \\middle) b \\right]"))
+              (expect (ratex-test--contents "($\\left\n( a \\right.$)")
+                      :to-equal '("\\left\n( a \\right.")))
+
+          (it "should support nested math in \\text boxes while enforcing all outer-stack barriers"
+              (expect (ratex-test--contents "$\\text{a $b$ c}$") :to-equal '("\\text{a $b$ c}"))
+              (dolist (text '("($\\text{$) ($}$)"
+                              "'$\\text{' '}$'"
+                              "\u201c$\\text{\u201d \u201c}$\u201d"
+                              "\uff08$\\text{\uff09\uff08}$\uff09"
+                              "\\begin{itemize}$\\text{\\end{itemize}\\begin{itemize}}$\\end{itemize}"))
+                (expect (ratex-test--contents text) :to-equal nil))
+              (expect (ratex-test--contents "<span>$\\text{</span><span>}$</span>" 'markdown-mode)
+                      :to-equal nil)))
+
+(describe "ratex-math-detect Group 3: speech quotes, apostrophes, and math primes"
+          (it "should prevent quoted delimiters inside math from bypassing enclosing containers"
+              (dolist (text '("($\" ) (\"$)"
+                              "($$\" ) (\"$$)"
+                              "(\\(\" ) (\"\\))"
+                              "({$\" } {\"$})"
+                              "($' ) ('$)"
+                              "($` ) (`$)"))
+                (expect (ratex-test--contents text) :to-equal nil)))
+
+          (it "should detect multi-prime and grouped-prime derivatives including inside quoted prose"
+              (expect (ratex-test--contents "$f''(x)$ and $g''(x)$") :to-equal '("f''(x)" "g''(x)"))
+              (expect (ratex-test--contents "$$f''(x)$$ and $$g''(x)$$") :to-equal '("f''(x)" "g''(x)"))
+              (expect (ratex-test--contents "\\(f''(x)\\) and \\(g''(x)\\)") :to-equal '("f''(x)" "g''(x)"))
+              (expect (ratex-test--contents "($f''(x)$) and ($g''(x)$)") :to-equal '("f''(x)" "g''(x)"))
+              (expect (ratex-test--contents "$(f+g)'(x)$ and $(h+k)'(x)$")
+                      :to-equal '("(f+g)'(x)" "(h+k)'(x)"))
+              (expect (ratex-test--contents "$\\vec{x}'$ and $\\vec{y}'$")
+                      :to-equal '("\\vec{x}'" "\\vec{y}'"))
+              (expect (ratex-test--contents "$f^{'}$ and $g^{'}$") :to-equal '("f^{'}" "g^{'}"))
+              (expect (ratex-test--contents "$f''''(x)$ and $g''''(x)$")
+                      :to-equal '("f''''(x)" "g''''(x)"))
+              (expect (ratex-test--contents
+                       "\\begin{align}\nf''(x) = 0\n\\end{align}\nThe value '0' is zero.")
+                      :to-equal '("\\begin{align}\nf''(x) = 0\n\\end{align}"))
+              (expect (ratex-test--contents "'He said $f' = 0$'") :to-equal '("f' = 0"))
+              (expect (ratex-test--contents "'He said $f'$'") :to-equal '("f'"))
+              (expect (ratex-test--contents "'$f'$'") :to-equal '("f'"))
+              (expect (ratex-test--contents "'He said $f', g'$'") :to-equal '("f', g'"))
+              (expect (ratex-test--contents "``$f''(x)$''") :to-equal '("f''(x)")))
+
+          (it "should detect valid math fully contained inside straight double and single prose quotes"
+              (expect (ratex-test--contents "He said \"the formula is $x+1$.\"") :to-equal '("x+1"))
+              (expect (ratex-test--contents "He said 'the formula is $x+1$.'") :to-equal '("x+1"))
+              (expect (ratex-test--contents "She asked \"is \\(x > 0\\) true?\"") :to-equal '("x > 0"))
+              (expect (ratex-test--contents "\"$x+1$\"") :to-equal '("x+1"))
+              (expect (ratex-test--contents "\"$$x+1$$\"") :to-equal '("x+1"))
+              (expect (ratex-test--contents "\"\\(x+1\\)\"") :to-equal '("x+1"))
+              (expect (ratex-test--contents "\"\\[x+1\\]\"") :to-equal '("x+1"))
+              (expect (ratex-test--contents "\"\\begin{align}x\\end{align}\"")
+                      :to-equal '("\\begin{align}x\\end{align}"))
+              (expect (ratex-test--contents "'He said $f'(x)$'") :to-equal '("f'(x)")))
+
+          (it "should handle possessives, leading apostrophes, inch marks, babel shorthands, and paragraph-bounded quotes"
+              (expect (ratex-test--contents "$f$'s value is $x+1$ and $g$'s value is $y+2$")
+                      :to-equal '("f" "x+1" "g" "y+2"))
+              (expect (ratex-test--contents "(A)'s $x+1$ and (B)'s $y+2$") :to-equal '("x+1" "y+2"))
+              (expect (ratex-test--contents "'tis $x$ and 'twas $y$") :to-equal '("x" "y"))
+              (expect (ratex-test--contents "in the '90s $x$ and '00s $y$") :to-equal '("x" "y"))
+              (expect (ratex-test--contents "5\" pipe has $x+1$ and 3\" pipe") :to-equal '("x+1"))
+              (expect (ratex-test--contents "Gr\"o\\ss e $x+1$ und L\"ange") :to-equal '("x+1"))
+              (expect (ratex-test--contents "The symbol $\"$ means \"quote\" and $x$")
+                      :to-equal '("\"" "x"))
+              (expect (ratex-test--contents "(5)\" pipe has $x+1$ and \"$\" \"$\"")
+                      :to-equal '("x+1"))
+              (expect (ratex-test--contents
+                       "\"unclosed para 1\n\nFormula $\\text{\"a\"}$ here.\n\nHe said \"hi\".")
+                      :to-equal '("\\text{\"a\"}"))
+              (expect (ratex-test--contents "``unclosed quote\n\nLater $f''(x)$ here.")
+                      :to-equal '("f''(x)"))
+              (expect (ratex-test--contents "(unclosed para 1\n\nFormula $\\text{1) } x$ here.")
+                      :to-equal '("\\text{1) } x"))
+              (dolist (text '("5\" pipe \"$\"\"$\""
+                              "\"foo\n\nbar $\" and \"$ baz\""
+                              "\"foo\n\nbar $$\" and \"$$ baz\""
+                              "\"unclosed para 1\n\n\"$\" \"$\""
+                              "set $a and \"$b\" and 5\""
+                              "set $a and '$b' and students' work"
+                              "foo'$' bar '$'"
+                              "'$a''$b'"))
+                (expect (ratex-test--contents text) :to-equal nil))
+              (expect (ratex-test--contents "'$$a' and $$b$$") :to-equal '("b"))))
+
+(describe "ratex-math-detect Group 4: backticks, TeX quotes, and fenced code blocks"
+          (it "should distinguish TeX quotes from Markdown backticks outside and inside math"
+              (expect (ratex-test--contents "``hello'' $x+1$ ``world''") :to-equal '("x+1"))
+              (expect (ratex-test--contents "`hello' $x+1$ `world'") :to-equal '("x+1"))
+              (expect (ratex-test--contents "$\\text{``foo''}$ and $\\text{``bar''}$")
+                      :to-equal '("\\text{``foo''}" "\\text{``bar''}"))
+              (expect (ratex-test--contents "$\\text{``foo''}$ and $\\text{``bar''}$" 'markdown-mode)
+                      :to-equal '("\\text{``foo''}" "\\text{``bar''}"))
+              (expect (ratex-test--contents "$\\text{say ``hi''}$ and $\\text{say ``bye''}$"
+                                            'markdown-mode)
+                      :to-equal '("\\text{say ``hi''}" "\\text{say ``bye''}"))
+              (expect (ratex-test--contents "$\\text{say ``hi''}$ and $\\text{say ``bye''}$"
+                                            'org-mode)
+                      :to-equal '("\\text{say ``hi''}" "\\text{say ``bye''}"))
+              (expect (ratex-test--contents "$\\text{`x'}$ is like `y` and $z$")
+                      :to-equal '("\\text{`x'}" "z"))
+              (expect (ratex-test--contents "``$a'' ``$b''") :to-equal nil))
+
+          (it "should handle CommonMark fenced code blocks, tilde fences, blockquoted fences, and BOL inline spans"
+              (dolist (text '("```latex\n% ```\n$x+1$\n```"
+                              "```\n```notclose\n$x+1$\n```"
+                              "```\n$x+1$\n````"
+                              "````\n$x+1$\n`````"
+                              "~~~\n$x+1$\n~~~"
+                              "~~~~bash\necho hi\n\n$x+1$\n~~~~"
+                              "> ```\n> foo\n\n> $x+1$\n> ```"))
+                (expect (ratex-test--contents text) :to-equal nil))
+              (expect (ratex-test--contents "```$x+1$```" 'markdown-mode) :to-equal nil)
+              (expect (ratex-test--contents "~~~$x+1$~~~" 'markdown-mode) :to-equal nil))
+
+          (it "should not let inline backticks trigger HTML comments or opaque LaTeX environments in Markdown"
+              (expect (ratex-test--contents "Use `<!--` ... $x+1$ ... `-->`" 'markdown-mode)
+                      :to-equal '("x+1"))
+              (expect (ratex-test--contents "`\\begin{verbatim}` $x+1$ `\\end{verbatim}`"
+                                            'markdown-mode)
+                      :to-equal '("x+1"))))
+
+(describe "ratex-math-detect Group 5: environments, bounded \\( / \\[, and nesting"
+          (it "should apply a three-way taxonomy to \\begin{ENV} blocks (math, opaque, transparent)"
+              (expect (ratex-test--contents "\\begin{document}\nHello $x+1$ world.\n\\end{document}")
+                      :to-equal '("x+1"))
+              (expect (ratex-test--contents "\\begin{itemize}\n\\item $x+1$\n\\end{itemize}")
+                      :to-equal '("x+1"))
+              (expect (ratex-test--contents
+                       "\\begin{theorem}\nFor all $x$, $x^2 \\ge 0$.\n\\end{theorem}")
+                      :to-equal '("x" "x^2 \\ge 0"))
+              (expect (ratex-test--contents "\\begin{verbatim}\n$x+1$\n\\end{verbatim}")
+                      :to-equal nil)
+              (expect (ratex-test--contents "\\begin{lstlisting}\n$x+1$\n\\end{lstlisting}")
+                      :to-equal nil)
+              (expect (ratex-test--contents
+                       "\\begin{itemize}\\item $a\\end{itemize}\\begin{itemize}\\item $b\\end{itemize}")
+                      :to-equal nil))
+
+          (it "should respect dynamically let-bound ratex-math-environments and ratex-opaque-environments"
+              (with-temp-buffer
+                (latex-mode)
+                (insert "\\begin{mymath}\nx = 1\n\\end{mymath}")
+                (expect (ratex-fragments-in-buffer) :to-equal nil)
+                (let ((ratex-math-environments (cons "mymath" ratex-math-environments)))
+                  (expect (mapcar (lambda (f) (alist-get 'content f))
+                                  (ratex-fragments-in-buffer))
+                          :to-equal '("\\begin{mymath}\nx = 1\n\\end{mymath}")))
+                (expect (ratex-fragments-in-buffer) :to-equal nil))
+              (with-temp-buffer
+                (latex-mode)
+                (insert "\\begin{myverb}\n$x+1$\n\\end{myverb}")
+                (expect (mapcar (lambda (f) (alist-get 'content f))
+                                (ratex-fragments-in-buffer))
+                        :to-equal '("x+1"))
+                (let ((ratex-opaque-environments (cons "myverb" ratex-opaque-environments)))
+                  (expect (ratex-fragments-in-buffer) :to-equal nil))
+                (expect (mapcar (lambda (f) (alist-get 'content f))
+                                (ratex-fragments-in-buffer))
+                        :to-equal '("x+1"))))
+
+          (it "should bound unclosed \\( and \\[ across paragraphs and avoid raw nested $\\(x\\)$"
+              (expect (ratex-test--contents "\\( unclosed here\n\nNext para: \\(x + 1\\)")
+                      :to-equal '("x + 1"))
+              (expect (ratex-test--contents "\\( unclosed \\(x + 1\\)") :to-equal '("x + 1"))
+              (expect (ratex-test--contents "\\[ unclosed here\n\nNext para: \\[x + 1\\]")
+                      :to-equal '("x + 1"))
+              (expect (ratex-test--contents "$\\(x\\)$") :to-equal '("x")))
+
+          (it "should ignore %-commented \\end{ENV} inside math environments in Markdown and Org modes"
+              (let ((text "\\begin{align}\n% \\end{align}\na &= b\n\\end{align}"))
+                (expect (ratex-test--contents text 'markdown-mode) :to-equal (list text))
+                (expect (ratex-test--contents text 'org-mode) :to-equal (list text)))))
+
+(describe "ratex-math-detect Group 6: mode-specific comments, verbatim, and prog-mode"
+          (it "should exclude LaTeX % comments, \\verb, and \\lstinline without breaking control words"
+              (expect (ratex-test--contents "% comment $x+1$\n$y+2$") :to-equal '("y+2"))
+              (expect (ratex-test--contents "% \"comment\n$x+1$\n% \"end") :to-equal '("x+1"))
+              (expect (ratex-test--contents "% `comment\n$x+1$\n% `end") :to-equal '("x+1"))
+              (expect (ratex-test--contents "\\begin{align}\n% \\end{align}\na &= b\n\\end{align}")
+                      :to-equal '("\\begin{align}\n% \\end{align}\na &= b\n\\end{align}"))
+              (expect (ratex-test--contents "\\[\nx % \\]\n+ 1\n\\]")
+                      :to-equal '("\nx % \\]\n+ 1\n"))
+              (expect (ratex-test--contents "$$\nx % $$\n+ 1\n$$")
+                      :to-equal '("\nx % $$\n+ 1\n"))
+              (expect (ratex-test--contents "(\\begin{align}\na &= b % )\n\\end{align})")
+                      :to-equal '("\\begin{align}\na &= b % )\n\\end{align}"))
+              (expect (ratex-test--contents
+                       "\\begin{align}\na &= b % 'unclosed\n\\end{align}\n'after'")
+                      :to-equal '("\\begin{align}\na &= b % 'unclosed\n\\end{align}"))
+              (expect (ratex-test--contents "$$\nx % \"quote\n+ 1\n$$\n\"after\"")
+                      :to-equal '("\nx % \"quote\n+ 1\n"))
+              (dolist (text '("\\verb|$| \\verb|$|"
+                              "\\verb+$x+1$+"
+                              "\\verb*a$x+1$a"
+                              "\\lstinline|$x+1$|"
+                              "\\lstinline[language=sh]|$x+1$|"))
+                (expect (ratex-test--contents text) :to-equal nil))
+              (expect (ratex-test--contents "\\verbose{$x+1$} or foo") :to-equal '("x+1"))
+              (expect (ratex-test--contents "\\verbdef{$x+1$}d") :to-equal '("x+1"))
+              (expect (ratex-test--contents "\\lstinlinefoo{$x+1$}f") :to-equal '("x+1")))
+
+          (it "should handle Org verbatim, blocks, comments, tables, and embedded LaTeX without breaking math"
+              (dolist (text '("=$x$="
+                              "~$x$~"
+                              "=$= and =$="
+                              "~$~ and ~$~"
+                              "#+begin_src bash\n$x+1$\n#+end_src\n"
+                              "#+begin_verbatim\n$x+1$\n#+end_verbatim\n"
+                              "#+begin_example\n$x+1$\n#+end_example\n"
+                              "#+begin_comment\n$x+1$\n#+end_comment\n"
+                              ": $x+1$\n"
+                              "src_bash{echo $a$}"
+                              "| $ | $ |"))
+                (expect (ratex-test--contents text 'org-mode) :to-equal nil))
+              (expect (ratex-test--contents "# comment $x+1$\n$y+2$" 'org-mode) :to-equal '("y+2"))
+              (expect (ratex-test--contents "Issue #1 is $x+1$ and #2 is $y+2$" 'org-mode)
+                      :to-equal '("x+1" "y+2"))
+              (expect (ratex-test--contents "#+begin_src latex\n% $x+1$\n$y+2$\n#+end_src\n" 'org-mode)
+                      :to-equal '("y+2"))
+              (expect (ratex-test--contents "#+begin_src latex\n$a ~x~ b$\n#+end_src\n" 'org-mode)
+                      :to-equal '("a ~x~ b"))
+              (expect (ratex-test--contents "$x =1$ and $y= 2$" 'org-mode)
+                      :to-equal '("x =1" "y= 2"))
+              (expect (ratex-test--contents "$a ~x~ b$" 'org-mode) :to-equal '("a ~x~ b"))
+              (expect (ratex-test--contents "$a ~x$ and $y~ b$" 'org-mode)
+                      :to-equal '("a ~x" "y~ b"))
+              (expect (ratex-test--contents "The value $|x|$ is positive" 'org-mode)
+                      :to-equal '("|x|"))
+              (expect (ratex-test--contents "\\begin{align}\nf\n : X \\to Y\n\\end{align}" 'org-mode)
+                      :to-equal '("\\begin{align}\nf\n : X \\to Y\n\\end{align}")))
+
+          (it "should handle HTML comments and literal percent signs in Markdown"
+              (expect (ratex-test--contents "<!-- $x+1$ -->" 'markdown-mode) :to-equal nil)
+              (expect (ratex-test--contents "<!-- \"unclosed --> $x+1$ <!-- \" -->" 'markdown-mode)
+                      :to-equal '("x+1"))
+              (expect (ratex-test--contents "50% of $x$ is 10% of $y$" 'markdown-mode)
+                      :to-equal '("x" "y")))
+
+          (it "should disable detection in prog-mode by default and respect ratex-detect-in-prog-mode"
+              (dolist (text '("echo ${a}/${b} $$ $$"
+                              "echo $$ and $$"
+                              "echo $a:$b"
+                              "echo $$foo$$"))
+                (expect (ratex-test--contents text 'sh-mode) :to-equal nil))
+              (expect (ratex-test--contents ";; cost $x+1$\n(setq a \"$y$\")" 'emacs-lisp-mode)
+                      :to-equal nil)
+              (expect (ratex-test--contents "(setq $x$ 1)" 'emacs-lisp-mode) :to-equal nil)
+              (with-temp-buffer
+                (emacs-lisp-mode)
+                (insert ";; comment $x+1$\n\"string $y+2$\"\n(list $z+3$)")
+                (expect (ratex-fragments-in-buffer) :to-equal nil)
+                (let ((ratex-detect-in-prog-mode t))
+                  (expect (mapcar (lambda (f) (alist-get 'content f))
+                                  (ratex-fragments-in-buffer))
+                          :to-equal '("z+3")))
+                (expect (ratex-fragments-in-buffer) :to-equal nil))))
+
+(describe "ratex-math-detect Group 7: range clamping and >2000-char parity"
+          (it "should clamp out-of-bounds range endpoints without crashing or overshooting"
+              (with-temp-buffer
+                (latex-mode)
+                (insert "$x$")
+                (expect (mapcar (lambda (f) (alist-get 'content f))
+                                (ratex-fragments-in-buffer 1 100))
+                        :to-equal '("x")))
+              (with-temp-buffer
+                (latex-mode)
+                (insert "abc $x+1$ def")
+                (expect (ratex-fragments-in-buffer 1 6) :to-equal nil))
+              (with-temp-buffer
+                (latex-mode)
+                (insert "abc $$x+1$$ def")
+                (expect (ratex-fragments-in-buffer 1 6) :to-equal nil))
+              (with-temp-buffer
+                (latex-mode)
+                (insert "\\$x$")
+                (expect (ratex-fragments-in-buffer 2 5) :to-equal nil))
+              (with-temp-buffer
+                (latex-mode)
+                (insert "$$x+1$$")
+                (expect (ratex-fragments-in-buffer 2 8) :to-equal nil)))
+
+          (it "should keep ratex-fragment-at-point in parity with ratex-fragments-in-buffer beyond 2000 chars"
+              (with-temp-buffer
+                (ratex-test--activate-mode 'markdown-mode)
+                (insert "```\n" (make-string 2100 ?a) "\n$x+1$\n```\n")
+                (goto-char 2108)
+                (expect (ratex-fragments-in-buffer) :to-equal nil)
+                (expect (ratex-fragment-at-point) :to-be nil))
+              (with-temp-buffer
+                (ratex-test--activate-mode 'markdown-mode)
+                (insert "```\n" (make-string 2100 ?a) "\n```\n$x+1$\n```\nbar\n```\n")
+                (goto-char 2112)
+                (let ((full (ratex-fragments-in-buffer))
+                      (pt (ratex-fragment-at-point)))
+                  (expect (length full) :to-be 1)
+                  (expect pt :to-equal (car full))
+                  (expect (alist-get 'content pt) :to-equal "x+1")))
+              (with-temp-buffer
+                (latex-mode)
+                (insert "\\begin{align}\n" (make-string 2100 ?a) "\nx = 1\n\\end{align}\n")
+                (goto-char 2121)
+                (let ((full (ratex-fragments-in-buffer))
+                      (pt (ratex-fragment-at-point)))
+                  (expect (length full) :to-be 1)
+                  (expect pt :to-equal (car full))))
+              (with-temp-buffer
+                (latex-mode)
+                (insert "{" (make-string 2100 ?a) " $$} $$")
+                (goto-char 2106)
+                (expect (ratex-fragments-in-buffer) :to-equal nil)
+                (expect (ratex-fragment-at-point) :to-be nil))
+              (with-temp-buffer
+                (latex-mode)
+                (insert "\"" (make-string 2100 ?a) " $x+1$\"")
+                (goto-char 2105)
+                (let ((full (ratex-fragments-in-buffer))
+                      (pt (ratex-fragment-at-point)))
+                  (expect (length full) :to-be 1)
+                  (expect pt :to-equal (car full))
+                  (expect (alist-get 'content pt) :to-equal "x+1")))
+              (with-temp-buffer
+                (latex-mode)
+                (insert "\"" (make-string 2100 ?a) " $\" \"$\"")
+                (goto-char 2106)
+                (expect (ratex-fragments-in-buffer) :to-equal nil)
+                (expect (ratex-fragment-at-point) :to-be nil))))
+
 (provide 'ratex-tests)
 
 ;;; ratex-tests.el ends here
